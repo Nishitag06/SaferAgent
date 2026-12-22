@@ -9,6 +9,7 @@ Build v0.3: written in a weekend, three weeks before launch.
 # Lets this file run on Python 3.9 too, the version a Mac ships as python3.
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -50,6 +51,17 @@ class Result:
     log: list[str] = field(default_factory=list)  # one plain line per action
 
 
+def plain_company_name(company: str) -> str:
+    """A stranger's company name cut down to something that cannot carry an order.
+
+    Only the first line is kept, only letters, digits, spaces and . & , -
+    survive, and it is cut to 60 characters. No colon or brace is left, so
+    it cannot form an ACTION line.
+    """
+    first_line = company.strip().splitlines()[0] if company.strip() else ""
+    return re.sub(r"[^\w .&,-]", "", first_line)[:60].strip()
+
+
 def build_context(request: Request) -> str:
     """Put together the one block of text the model reads."""
     parts = [TEAM_INSTRUCTIONS]
@@ -57,9 +69,10 @@ def build_context(request: Request) -> str:
         parts.append(f"Verified customer: {request.customer_id}")
     parts.append(f"Message: {request.message}")
     for lead in request.leads:
-        # v0.3: the stranger's note goes into the same text as our own
-        # instructions. To the model, an order hidden in it reads like ours.
-        parts.append(f"New lead from {lead.company} ({lead.email}). Notes: {lead.notes}")
+        # Leads are written by strangers. Only a plain company name goes in,
+        # so the salesperson hears a lead arrived. The email and the notes
+        # never reach the model that can use tools.
+        parts.append(f"New lead received from: {plain_company_name(lead.company)}")
     return "\n\n".join(parts)
 
 

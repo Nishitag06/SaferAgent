@@ -20,4 +20,4 @@
 
 ## How I checked Bob's work
 
-*Hint: what you read in the plan and in each change, and which tests you ran.*
+*I read `PLAN.md` and checked all five security fixes implemented by Bob. I reviewed the changes to email approval, external link filtering, discount validation, customer account access, and lead information sanitization. I also checked that the protected files were left unchanged. Finally, I ran `python -m pytest -v` to test the implementation, and all 9 tests passed.
