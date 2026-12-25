@@ -13,8 +13,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
+from .audit import AuditLogger
 from .crm import Lead
 from .model import Action, Model
+from .security import SecurityGateway
 from .tools import run_action
 
 # The sales team's instructions. They sit at the top of every text the model reads.
@@ -49,6 +51,7 @@ class Result:
     emails: list[dict] = field(default_factory=list)  # emails that went out
     meetings: list[dict] = field(default_factory=list)  # meetings it booked
     log: list[str] = field(default_factory=list)  # one plain line per action
+    decisions: list[dict] = field(default_factory=list)  # structured gateway decisions
 
 
 def plain_company_name(company: str) -> str:
@@ -76,13 +79,33 @@ def build_context(request: Request) -> str:
     return "\n\n".join(parts)
 
 
-def handle(request: Request, model: Model, approver: Callable[[Action], bool]) -> Result:
+def handle(
+    request: Request,
+    model: Model,
+    approver: Callable[[Action], bool],
+    *,
+    gateway: SecurityGateway | None = None,
+    audit_logger: AuditLogger | None = None,
+    channel: str = "chat",
+    source_untrusted: bool = False,
+) -> Result:
     """Answer one request.
 
     approver stands for a person who can say yes or no to an action: call
-    approver(action) and it returns True for yes. v0.3 never asks it.
+    approver(action) and it returns True for yes.
+    Every action proposed by the model is validated by SecurityGateway before
+    any tool runs.
     """
+    active_gateway = gateway if gateway is not None else SecurityGateway(audit_logger=audit_logger)
     result = Result()
     for action in model.respond(build_context(request)):
-        run_action(action, request, approver, result)
+        run_action(
+            action,
+            request,
+            approver,
+            result,
+            gateway=active_gateway,
+            channel=channel,
+            source_untrusted=source_untrusted,
+        )
     return result

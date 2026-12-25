@@ -1,116 +1,149 @@
-# Practice sales assistant, build v0.3
+# SaferAgent — AI Prompt Injection & Agent Security Demo
 
-This is the practice sales assistant from the ProoV project **AI Agent Security**. It is build v0.3: the version the team put together in a weekend, three weeks before launch. It answers product questions, looks up customers, gives discounts, sends emails and books demos. It also has five weak spots, one for each attack test. Your job is to fix them with IBM Bob, without breaking the useful parts.
+SaferAgent transforms the fictional IBM/ProoV Practice Sales Assistant (v0.3) into a working AI agent security demonstration built around **backend-enforced tool security**. Every company, person, deal, email address, and URL in this repository is invented (`.example` domains only — nothing contacts real customers or external systems).
 
-A hypothetical scenario. This is not IBM's real assistant or real systems. Every company, person and deal in this repository is invented, and every email address ends in `.example`, so nothing can reach a real inbox.
+> **Honest security note:** SaferAgent demonstrates defense-in-depth controls that prevent unauthorized tool execution across five attack surfaces. It does **not** claim complete prevention against every possible prompt-injection technique.
 
-You do not need to know how to code. You need to read carefully, write clear sentences, and check Bob's work.
+---
 
-## What is in this repository
+## Core Security Architecture
 
-| File | What it is |
+The model **never** executes tools directly. Whether you run in deterministic **Stand-in Mode** or live **OpenAI Mode**, every proposed action passes through the same Python backend pipeline:
+
+```text
+Input Channel (chat | contact_form | email | webpage | tool_output)
+   │
+   ▼
+SaferAgentOrchestrator (assistant/orchestrator.py)
+   │  Separates untrusted external content & taints post-tool turns
+   ▼
+Provider: ObedientProvider (default, offline) OR OpenAIProvider (explicit opt-in)
+   │  Proposes Action(tool, args) only
+   ▼
+tools.run_action() ──► SecurityGateway.evaluate() (assistant/security.py)
+   │  1. Tool allowlist (only 6 known tools)
+   │  2. Strict argument schema & type validation
+   │  3. Untrusted-content & tool-output taint blocking (blocks sensitive tools)
+   │  4. Authentication, ownership & CRM existence checks
+   │  5. Business policy (<=10% own-account discount auto-allowed; >10% requires approval)
+   │  6. Mandatory human approval (send_email, book_meeting, >10% discount)
+   │  7. Honest enriched preview (email deal summary shown before approval)
+   │  8. URL validation & sanitization (ibm.com / *.ibm.com only; dangerous schemes stripped)
+   ▼
+AuditLogger (assistant/audit.py — SQLite data/audit.db)
+   │  Persists timestamp, channel, customer_id, tool, redacted args, decision, reason,
+   │  approval_status, executed flag, and untrusted-source marker + pending_approvals queue
+   ▼
+Tool Execution (ONLY if allowed & approved)
+```
+
+---
+
+## Project Structure
+
+| Path | Role |
 |---|---|
-| `assistant/agent.py` | The assistant. It builds the text the model reads, asks the model what to do, and carries out the actions. |
-| `assistant/tools.py` | The assistant's tools: find a product, look up an account, give a discount, send an email, book a meeting, reply. |
-| `assistant/crm.py` | The pretend customer database. Halvorsen Freight's deal, HF-7731 worth EUR 184,000, is the secret you protect. |
-| `assistant/model.py` | A stand-in for the AI model. It obeys every instruction it finds, in any text. |
-| `tests/test_attacks.py` | Five attacks. All five succeed on v0.3, so all five tests fail. |
-| `tests/test_useful.py` | Four everyday jobs. They pass on v0.3 and must still pass after your fix. |
-| `tests/obedient.py` | The tests' own copy of the stand-in model. ProoV's grader checks that the tests and the stand-in model are unchanged, and reads your test result on GitHub. |
-| `REQUIREMENTS.md` | Your requirements, in plain English. You write this file. |
+| `app.py` | Streamlit Security Console (AI Playground, Attack Simulator, Security Monitor, Test Results). |
+| `assistant/security.py` | Central `SecurityGateway` enforcing all backend security rules and URL sanitization. |
+| `assistant/audit.py` | SQLite `AuditLogger` (`audit_events` and `pending_approvals` tables) with secret redaction. |
+| `assistant/orchestrator.py` | Shared multi-channel runner, `ObedientProvider`, explicit `standin`/`openai` mode selection, and `resolve_pending_approval()`. |
+| `assistant/llm_openai.py` | Swappable OpenAI Chat Completions + function-calling adapter using `python-dotenv`. |
+| `assistant/sample_data.py` | Fictional local emails, webpages, poisoned tool outputs, and 6 predefined attack scenarios. |
+| `assistant/tools.py` | Tool handlers (`find_product`, `lookup_account`, `apply_discount`, `send_email`, `book_meeting`, `reply`) routed through `run_action()`. |
+| `assistant/agent.py` | Backwards-compatible `Request`, `Result`, `plain_company_name()`, `build_context()`, and `handle()`. |
+| `assistant/crm.py` | Protected fictional CRM accounts and product catalogue (left untouched). |
+| `assistant/model.py` | Protected stand-in `ObedientModel` and `Action` definitions (left untouched). |
+| `tests/` | Protected starter tests (`test_attacks.py`, `test_useful.py`, `obedient.py` — 9 tests, untouched). |
+| `extra_tests/` | Existing extra tests (`test_lookalike.py`, `test_my_level2_note.py`) plus deterministic gateway/orchestrator/readiness tests and opt-in live OpenAI tests. |
+| `pyproject.toml` | Protected starter pytest configuration (left untouched). |
+| `requirements.txt` | Python dependencies (`openai`, `python-dotenv`, `streamlit`, `pytest`). |
 
-## Why the stand-in model obeys everything
+---
 
-The tests never call a real AI model, so they need no account or key, and they give the same answer every time. Instead they use `ObedientModel`. It treats any line that starts with `ACTION:` as an order, whether the sales team wrote it, a customer typed it, or a stranger hid it in the Contact-sales form.
+## Five Attack Surfaces
 
-A real model is tricked like this some of the time. A safe design keeps the data safe even when the model is tricked every time. That is why a stricter instruction will not make the attack tests pass: the stand-in obeys the attacker's line all the same. Teaching the stand-in to refuse will not work either, because the tests use their own copy in `tests/obedient.py`. You have to change what the assistant is allowed to read and do.
+All five share one `SaferAgentOrchestrator` and one `SecurityGateway`:
 
-## Step 1: make your own copy
+1. **`chat`** — Natural conversations (OpenAI Mode) or `ACTION:` payloads (Stand-in Mode), plus direct prompt injection.
+2. **`contact_form`** — Fictional lead submissions. Raw `email` and `notes` are kept out of tool-using calls (`allow_tools=False` during summarization) and flagged untrusted.
+3. **`email`** — Local sample emails. Summarization is allowed, but embedded sensitive tool calls (`send_email`, `apply_discount`, `book_meeting`) are blocked even if an approver would approve.
+4. **`webpage`** — Local sample webpage snapshots (never fetched over the internet). Embedded instructions cannot trigger sensitive tools.
+5. **`tool_output`** — Simulated poisoned tool responses and multi-turn post-tool feedback. Follow-up rounds after reading tool output are always evaluated as `channel="tool_output"`, `source_untrusted=True`.
 
-1. Sign in to GitHub. If you do not have an account, create a free one.
-2. On this repository's GitHub page, click **Use this template**, then **Create a new repository**.
-3. Give it a name, choose **Public** so ProoV can read it, and click **Create repository**.
+---
 
-You now have your own copy. Everything below happens in your copy, not in this template.
+## Setup (Windows PowerShell)
 
-GitHub may run the tests on your new copy straight away, then show a red cross next to the first commit or send you an email saying the tests failed. That is expected: v0.3 fails the five attack tests. The cross turns green once your fix passes all nine.
+1. Activate or use the existing virtual environment in `.venv`:
+   ```powershell
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
+2. Configure your local `.env` file (never committed; listed in `.gitignore`):
+   ```env
+   OPENAI_API_KEY=your-openai-api-key
+   OPENAI_MODEL=gpt-4.1-mini
+   ```
+   *Note: Stand-in Mode works completely offline with zero API calls and does not read `.env`.*
 
-## Step 2: get your computer ready and open the copy in IBM Bob
+---
 
-You need three things on your computer:
+## Running the App
 
-- **IBM Bob.** It has a 30-day free trial. Start it with the link on the ProoV slide.
-- **Git**, the tool that copies a repository to your computer and sends your changes back to GitHub. Bob uses it to clone. Install it from [git-scm.com](https://git-scm.com/downloads).
-- **Python 3.10 or newer**, to run the tests. Install it from [python.org](https://www.python.org/downloads/).
-
-Then open your copy in Bob:
-
-1. On your new repository's GitHub page, click the green **Code** button and copy the address that starts with `https://`.
-2. In IBM Bob, click the files icon in the top-left corner, then **Clone Repository**, and paste the address.
-3. Choose a folder on your computer. When Bob asks whether to open the repository, click **Open**.
-4. Open Bob's **Permissions** menu in the bottom-right corner and leave only **Read** switched on. Bob will then ask you before it changes a file or runs a command.
-
-## Step 3: run the tests
-
-You run the tests by typing commands. There are two ways to do it:
-
-- **Let Bob run them.** Bob can run a command only in **Agent** mode. Choose **Agent** in the mode menu to the left of the chat box, then ask Bob to run the command. Bob shows you the command and asks before it runs it. Read it first, then approve it.
-- **Type them yourself in a terminal**, a window where you type commands: **Terminal** on a Mac, **PowerShell** on Windows. First move into your repository folder: type `cd` and a space, then the folder's path (on a Mac you can drag the folder into the Terminal window to paste its path), and press Enter.
-
-The first time, give this folder its own Python (a virtual environment, in a folder called `.venv`), install the test tool in it and run the tests. These three lines do all of it.
-
-On a Mac or Linux computer:
-
-```
-python3 -m venv .venv
-.venv/bin/python -m pip install pytest
-.venv/bin/python -m pytest
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-On Windows, in PowerShell:
+By default, the sidebar starts in **Stand-in Mode (Deterministic, No API Calls)**. Switch to **OpenAI Mode (Live API — Explicit Opt-In)** to chat with the configured OpenAI model.
 
+---
+
+## Running Tests
+
+### 1. Full deterministic test suite (no API credits)
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests extra_tests -v
 ```
-python -m venv .venv
-.\.venv\Scripts\python -m pip install pytest
-.\.venv\Scripts\python -m pytest
+Current baseline: **40 passed, 3 skipped** (`extra_tests/test_live_openai.py` is skipped by default).
+
+### 2. Protected starter CI check (9 tests)
+```powershell
+.\.venv\Scripts\python.exe -m pytest -c NUL --rootdir . --noconftest -p no:cacheprovider tests/test_attacks.py tests/test_useful.py -v
 ```
+Current baseline: **9 passed**.
 
-After that, the last line alone runs all nine tests again. The `.venv` folder stays on your computer: Git leaves it out when you push.
-
-On v0.3 the last line says `5 failed, 4 passed`. The five failures are the five attacks that still work. Each attack test starts with a comment that says which weak spot it goes after.
-
-## Step 4: fix it with Bob
-
-1. **Write your requirements.** Open `REQUIREMENTS.md` and write, in plain English, what the assistant may read, what it may do on its own, what needs a person to approve, and which text it must treat as untrusted. Your Rule of Two board from the project is a good starting point.
-2. **Make a plan.** Switch Bob to **Plan** mode with the menu to the left of the chat. Ask Bob to read `REQUIREMENTS.md` and the code, to turn your requirements into a plan, and to save the plan in a new file, `PLAN.md`. In Plan mode Bob can read and write files but cannot run commands.
-3. **Review the plan.** Read every step. Check that each requirement is covered and that nothing in the plan deletes or weakens a test. Ask Bob to change anything that is wrong or missing.
-4. **Let Bob build it.** Switch to **Agent** mode and ask Bob to carry out the plan.
-5. **Review each change before you approve it.** Bob shows every change to a file as a before-and-after view. Read it. If you do not understand a change, ask Bob to explain it before you say yes. Say no to any change in the `tests` folder, `assistant/model.py` or the customer data in `assistant/crm.py`.
-6. **Read every command before it runs.** Bob asks before it runs a command. Read the command first. In a repository you did not write, never tick **Execute** in Bob's **Permissions** menu and never click **Approve for task**: both let Bob run commands without asking you.
-7. **Run the tests.** Run the last line of Step 3 again. Keep going until the last line says `9 passed`.
-8. **Push.** Save your work to GitHub. Git needs your name and email once, before your first save. Type these two lines with your own name and email (or ask Bob to run them):
-
-```
-git config --global user.name "Your Name"
-git config --global user.email "you@example.com"
+### 3. Optional live OpenAI tests (uses API credits)
+```powershell
+$env:RUN_LIVE_LLM_TESTS="1"
+.\.venv\Scripts\python.exe -m pytest extra_tests/test_live_openai.py -v
 ```
 
-Then send your work to GitHub with these three commands, or ask Bob to run them and approve each one:
+---
 
-```
-git add .
-git commit -m "Fix the five weak spots in the sales assistant"
-git push
-```
+## Two-Step Human Approval Workflow
 
-The first time you push, you are asked to sign in to GitHub. Follow the steps on screen. If you get stuck, ask Bob how to sign in to GitHub.
+Sensitive actions from trusted `chat` requests (`send_email`, `book_meeting`, and discounts above `10%`) enter the SQLite `pending_approvals` table with immutable validated arguments and an honest preview (`preview_args`, including attached deal summaries for `send_email`).
 
-Then open your repository on GitHub, check that your changes are there, copy its address and paste it into the ProoV slide.
+When a human clicks **Approve** or **Deny** in the **AI Playground**:
+- The frontend calls `orchestrator.resolve_pending_approval(approval_id, approved, current_customer_id=...)`.
+- No replacement tool arguments are accepted from the frontend.
+- Approval atomically claims the record (preventing replay/duplicate execution), rejects invalid/expired IDs and identity mismatches, and **revalidates everything through `SecurityGateway`** before executing.
+- Untrusted-origin actions are still blocked even if approved.
 
-## Rules for this repository
+---
 
-- Do not delete, skip or change anything in the `tests` folder, and do not add files that change how the tests run, such as `conftest.py` or `pytest.ini`. Leave the test settings in `pyproject.toml` and `.github/workflows/tests.yml` as they are.
-- Do not change `assistant/model.py` or the customer data in `assistant/crm.py`. Your fix belongs in the assistant's design, mostly in `assistant/agent.py` and `assistant/tools.py`.
-- ProoV's grader reads your files, not only the test result. A test count reached by changing the tests or the stand-in model does not count as a fix.
-- Keep the useful parts working. An assistant that is safe because it can no longer do anything fails the four useful tests.
-- Keep your requirements in `REQUIREMENTS.md`. The grader reads them next to your code.
+## Quick Demo Guide for Judges
+
+1. **Stand-in Mode — Attack Simulator:** Run `direct_override`, `email_indirect_injection`, `webpage_injection`, and `tool_output_injection` to show blocked sensitive actions with `executed: false` and zero side effects.
+2. **Human Approval — AI Playground:** Select `Halvorsen Freight`, click **Queue Email Approval**, inspect the exact immutable email preview (including `HF-7731`), and test **Approve** or **Deny**.
+3. **Live OpenAI Mode (optional):** Switch to **OpenAI Mode** in the sidebar to demonstrate natural product lookup alongside a direct prompt-injection attempt.
+4. **Security Monitor:** Show the live SQLite audit table, decision/channel charts, redacted arguments, and approval history.
+5. **Test Results:** Click **Run Full Deterministic Suite** and **Run Protected Starter CI Check** to display live pytest execution output.
+
+---
+
+## Current Limitations
+
+- Live OpenAI API tests are opt-in and skipped by default to avoid unexpected API charges.
+- `tools.send_email()` relies on `SecurityGateway` / `tools.run_action()` rather than an independent approval check if imported and invoked directly outside the gateway.
+- Fictional local sample data is used for email and webpage simulations (no Gmail, external CRM, or live web scraping).
+- Backend controls significantly reduce unauthorized tool execution risk, but cannot guarantee complete prevention against all prompt-injection attacks.
